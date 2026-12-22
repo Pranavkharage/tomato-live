@@ -1,0 +1,14 @@
+# build output
+target/
+
+# secrets: NEVER commit
+.env
+*.pem
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+HELP.md
+*.log
