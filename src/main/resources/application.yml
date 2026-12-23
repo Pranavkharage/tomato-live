@@ -1,4 +1,8 @@
 spring:
+  task:
+    scheduling:
+      pool:
+        size: 4   # so a slow SSE client can never delay the dispatcher's timer
   application:
     name: tomato-live
   # Lets you run locally with a .env file (KEY=value lines). On Render, real environment variables win.
@@ -36,6 +40,8 @@ app:
     ttl-minutes: ${JWT_TTL_MINUTES:720}
   eval:
     enabled: ${EVAL_ENABLED:false}
+  tracking:
+    speed-kmh: ${TRACKING_SPEED_KMH:20}                      # average speed used for the ETA
   dispatch:
     radius-km: ${DISPATCH_RADIUS_KM:10}                      # how far from the restaurant a rider may be
     offer-ttl-seconds: ${DISPATCH_OFFER_TTL_SECONDS:30}      # time a rider has to accept

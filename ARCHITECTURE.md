@@ -1,6 +1,6 @@
 # Architecture
 
-> Day 3 draft. Sections marked TODO are filled in as each module is built.
+> Day 4 draft. Sections marked TODO are filled in as each module is built.
 
 ## Overview
 One deployable Spring Boot app with clear modules:
@@ -16,7 +16,7 @@ com.tomato.live
 ├── rider/       rider profile, in-memory location store, rider endpoints
 ├── restaurant/  restaurant profile
 ├── dispatch/    background worker, offer SQL, atomic accept
-├── tracking/    TODO: SSE + ETA
+├── tracking/    live tracking over SSE, ETA calculation
 └── support/     TODO: AI support with tool calls
 ```
 
@@ -72,6 +72,21 @@ Each pass: (1) expire offers older than 30 s; (2) select READY orders with no ri
 online rider within 10 km who has a free slot (active orders + live offers < capacity) and was not offered
 this order before; (4) insert one offer valid for 30 s.
 
+## Realtime tracking
+**Transport: SSE, not WebSocket.** Tracking only sends data from server to client, SSE needs no extra protocol
+(it is plain HTTP), works through proxies, and browsers reconnect by themselves. A WebSocket would add a second
+protocol and two-way state we do not need.
+**Flow.** `TrackingService` keeps, only for orders somebody is watching, the list of open connections and a small
+snapshot (status, rider, pickup and delivery points). Two things feed it:
+1. Order changes (payment, ready, rider assigned, picked up, delivered, cancelled) publish an `OrderChangedEvent`; after the database
+   commit the service reloads the snapshot and sends a `status` event.
+2. Each rider ping calls `onRiderLocation`; it returns at once if nobody is watching, otherwise it hands the work to a small thread pool
+   and sends a `location` event (with a fresh ETA) to the orders that rider carries. The ping request never waits for slow clients.
+**ETA.** Straight-line distance x 1.3 (roads bend) divided by 20 km/h: rider to restaurant to customer before pickup, rider to customer after.
+It shrinks as the rider approaches (covered by unit tests). **Reliability.** A heartbeat comment every 15 s keeps idle connections open;
+a dead client is removed when a send fails; the stream closes after DELIVERED or CANCELLED.
+**Limits.** State is in memory, so a restart drops open streams (clients reconnect and get a fresh snapshot) and it assumes one app instance.
+
 ## Walkthrough answers
 **How do you prevent double assignment?** Safety is enforced when a rider accepts, not by trusting the dispatcher.
 `accept` runs three conditional UPDATEs in ONE transaction:
@@ -109,4 +124,4 @@ never leak a slot.
 - **Dispatch idles when there is no work**, so the free database can sleep between tests.
 
 ## TODO
-Live tracking (SSE) and ETA, and the AI support endpoint, are documented here once built.
+The AI support endpoint is documented here once built.

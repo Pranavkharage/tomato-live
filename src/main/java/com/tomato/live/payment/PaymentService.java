@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomato.live.common.ApiException;
 import com.tomato.live.order.CustomerOrder;
 import com.tomato.live.order.CustomerOrderRepository;
+import com.tomato.live.order.OrderChangedEvent;
 import com.tomato.live.order.OrderStatus;
 import com.tomato.live.order.PaymentStatus;
 import com.tomato.live.payment.PaymentDtos.WebhookEvent;
@@ -12,6 +13,7 @@ import java.io.IOException;
 import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,11 +27,14 @@ public class PaymentService {
     private final CustomerOrderRepository orders;
     private final PaymentEventStore events;
     private final ObjectMapper mapper;
+    private final ApplicationEventPublisher publisher;
 
-    public PaymentService(CustomerOrderRepository orders, PaymentEventStore events, ObjectMapper mapper) {
+    public PaymentService(CustomerOrderRepository orders, PaymentEventStore events, ObjectMapper mapper,
+                          ApplicationEventPublisher publisher) {
         this.orders = orders;
         this.events = events;
         this.mapper = mapper;
+        this.publisher = publisher;
     }
 
     /** Call only AFTER the signature has been verified. */
@@ -60,6 +65,7 @@ public class PaymentService {
         int changed = orders.markPaidAndAccept(order.getId(), Instant.now(),
                 PaymentStatus.PAID, OrderStatus.ACCEPTED, PaymentStatus.PENDING, OrderStatus.PLACED);
         if (changed == 1) {
+            publisher.publishEvent(new OrderChangedEvent(order.getId()));
             return new WebhookResult(true, "processed");
         }
 

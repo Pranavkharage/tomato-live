@@ -4,6 +4,7 @@ import com.tomato.live.common.ApiException;
 import com.tomato.live.dispatch.OfferStore.OfferRow;
 import com.tomato.live.dispatch.OfferStore.PendingOrder;
 import com.tomato.live.dispatch.OfferStore.RiderSlots;
+import com.tomato.live.order.OrderChangedEvent;
 import com.tomato.live.order.OrderReadyEvent;
 import com.tomato.live.rider.RiderDtos.OfferActionResponse;
 import com.tomato.live.rider.RiderDtos.OfferView;
@@ -135,6 +136,7 @@ public class DispatchService {
         if (!offers.reserveSlot(riderId)) {
             throw ApiException.conflict("RIDER_AT_CAPACITY", "You are already carrying the maximum number of orders");
         }
+        events.publishEvent(new OrderChangedEvent(orderId)); // customer sees the rider being assigned
         return new OfferActionResponse(offerId.toString(), orderId.toString(), "ACCEPTED");
     }
 

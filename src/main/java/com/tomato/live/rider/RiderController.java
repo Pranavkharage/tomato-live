@@ -7,6 +7,7 @@ import com.tomato.live.rider.RiderDtos.LocationRequest;
 import com.tomato.live.rider.RiderDtos.LocationView;
 import com.tomato.live.rider.RiderDtos.OfferActionResponse;
 import com.tomato.live.rider.RiderDtos.OffersResponse;
+import com.tomato.live.tracking.TrackingService;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import java.time.Instant;
@@ -29,10 +30,12 @@ public class RiderController {
 
     private final RiderLocationStore locations;
     private final DispatchService dispatch;
+    private final TrackingService tracking;
 
-    public RiderController(RiderLocationStore locations, DispatchService dispatch) {
+    public RiderController(RiderLocationStore locations, DispatchService dispatch, TrackingService tracking) {
         this.locations = locations;
         this.dispatch = dispatch;
+        this.tracking = tracking;
     }
 
     @PostMapping("/{id}/location")
@@ -42,6 +45,7 @@ public class RiderController {
                                     @Valid @RequestBody LocationRequest request) {
         requireSelf(caller, id);
         locations.update(id, request.lat(), request.lng());
+        tracking.onRiderLocation(id); // returns at once when nobody is watching
         return Map.of("received", true);
     }
 

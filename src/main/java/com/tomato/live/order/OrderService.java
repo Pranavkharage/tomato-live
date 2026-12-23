@@ -207,6 +207,7 @@ public class OrderService {
                 events.publishEvent(new OrderReadyEvent(id)); // a slot is free: waiting orders may go out
             }
         }
+        events.publishEvent(new OrderChangedEvent(id)); // live tracking pushes the new status
         return OrderResponse.from(load(id));
     }
 

@@ -2,8 +2,8 @@
 
 Order dispatch and live tracking backend (Spring Boot + PostgreSQL). Built solo for Round 2.
 
-> **Status: Day 3.** Auth/roles, orders (idempotent), the state machine, signed payments, rider locations
-> and dispatch with 30-second offers work. Live tracking (SSE + ETA) and AI support are in progress.
+> **Status: Day 4.** Auth/roles, orders (idempotent), the state machine, signed payments, rider locations,
+> dispatch with 30-second offers and live tracking (SSE + ETA) work. AI support is in progress.
 
 - Live API: _add Render URL here_
 - API docs (Swagger): `<live-url>/docs`
@@ -26,7 +26,7 @@ Java 17 · Spring Boot 3.3 · Spring Security (JWT) · Spring Data JPA · Postgr
 | `EVAL_ENABLED` | `true` exposes `POST /api/eval/actors` for the automated tests |
 | `PAYMENT_WEBHOOK_SECRET` | HMAC secret for payment webhooks (`whsec_aiopen_r2_test` for the contest) |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin account created on first start |
-| `DISPATCH_RADIUS_KM`, `DISPATCH_OFFER_TTL_SECONDS`, `RIDER_OFFLINE_AFTER_SECONDS` | Optional: 10 km, 30 s, 60 s by default |
+| `DISPATCH_RADIUS_KM`, `DISPATCH_OFFER_TTL_SECONDS`, `RIDER_OFFLINE_AFTER_SECONDS`, `TRACKING_SPEED_KMH` | Optional: 10 km, 30 s, 60 s, 20 km/h by default |
 | `PORT` | Set automatically by Render |
 
 ## Deploy (Render)
@@ -42,6 +42,7 @@ Health check path: `/health`.
 | `GET /api/orders/{id}` | customer / its restaurant / its rider / admin | Order JSON (`id`, `status`, `total`, ...) |
 | `GET /api/orders` | any role | My latest 50 orders |
 | `POST /api/orders/{id}/status` | role-dependent | Move the order, body `{"status":"READY"}` |
+| `GET /api/orders/{id}/track` | customer / its restaurant / its rider / admin | **Live tracking (SSE)**, see below |
 | `POST /api/payments/webhook` | payment provider | Signed webhook (see below) |
 | `POST /api/riders/{id}/location` | RIDER (self) | Location ping, body `{"lat":..,"lng":..}` (memory only, fast) |
 | `GET /api/riders/{id}/location` | RIDER (self) | My last location and whether I count as online |
@@ -86,6 +87,21 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the w
 - `amount` must equal the order total, otherwise **422**.
 - Helper to generate a signed request: `python scripts/sign-webhook.py <order_id> <amount> <base_url>`
 
+### Live tracking (Server-Sent Events)
+`GET /api/orders/{id}/track` keeps a connection open and streams events. Auth: `Authorization: Bearer <token>`,
+or `?token=<jwt>` in the URL for browsers (the EventSource API cannot set headers). Same access rules as reading the order.
+```
+event: snapshot      (immediately: where things stand now)
+event: status        (the order changed: paid, ready, rider assigned, picked up, delivered, cancelled)
+event: location      (the assigned rider pinged; sent about every 5 s with a fresh ETA)
+data: {"type":"location","order_id":"...","status":"PICKED_UP","rider_id":"...",
+       "rider_location":{"lat":18.54,"lng":73.85,"updated_at":"..."},
+       "eta_seconds":420,"eta_minutes":7,"timestamp":"..."}
+```
+`eta_seconds` is null until a rider with a location is assigned, then: rider to restaurant to customer before pickup,
+rider to customer after pickup, 0 when delivered. Distance is straight-line x 1.3 at 20 km/h (`TRACKING_SPEED_KMH`).
+A `: ping` comment is sent every 15 s to keep the connection alive. The stream closes when the order is DELIVERED or CANCELLED.
+
 ### Dispatch rules
 - When an order becomes READY, a background worker offers it to the **nearest online rider** within 10 km who has a free slot
   (riders silent for 60 s are offline). The rider has **30 seconds** to accept; otherwise the offer expires and the next rider is tried.
@@ -110,7 +126,7 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the w
 | G2 Simulator script | Done (Day 3) |
 | M3 Rider location store (in-memory, offline after 60 s) | Done (Day 3) |
 | M4 Dispatch (nearest rider, 30 s offers, no double assignment, capacity) | Done (Day 3) |
-| M5 Live tracking + ETA | Not started |
+| M5 Live tracking + ETA (SSE) | Done (Day 4) |
 | M7 AI support | Not started |
 
 ## Test logins
@@ -121,3 +137,4 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the w
 - Day 1: used Claude to plan the architecture and scaffold the project (auth, error format, eval hook). I reviewed the code and can explain it.
 - Day 2: used Claude to design and draft orders, idempotency, the state machine and the webhook verifier. I reviewed and tested them.
 - Day 3: used Claude to design and draft rider locations, the dispatch worker and the offer/accept flow, and the test scripts. I reviewed and tested them.
+- Day 4: used Claude to design and draft live tracking (SSE), the ETA calculation and the smoke-test additions. I reviewed and tested them.

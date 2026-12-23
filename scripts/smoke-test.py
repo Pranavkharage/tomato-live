@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -256,6 +257,76 @@ if off_a:
     check("assigned rider picks up -> 200", code == 200 and js.get("status") == "PICKED_UP", f"{code} {js}")
     code, js = call("POST", f"/api/orders/{o1}/status", {"status": "DELIVERED"}, rider_a["token"])
     check("assigned rider delivers -> 200", code == 200 and js.get("status") == "DELIVERED", f"{code} {js}")
+
+# 1b) live tracking over SSE: snapshot, status events, location events with a shrinking ETA
+print("  (live tracking)")
+
+
+def sse_listen(path, events, header_token=None, query_token=None, max_seconds=75):
+    url = BASE + path + (f"?token={query_token}" if query_token else "")
+    headers = {"Accept": "text/event-stream"}
+    if header_token:
+        headers["Authorization"] = "Bearer " + header_token
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=40) as resp:
+            name = None
+            end = time.time() + max_seconds
+            for raw in resp:
+                line = raw.decode().rstrip("\r\n")
+                if line.startswith("event:"):
+                    name = line[6:].strip()
+                elif line.startswith("data:"):
+                    events.append((name, json.loads(line[5:].strip())))
+                if time.time() > end:
+                    break
+    except Exception:
+        pass
+
+
+t1 = ready_order("t1")
+ping_both()
+off_t = wait_offer(rider_a, t1) if t1 else None
+if off_t:
+    accept(rider_a, off_t)
+check("tracking test order is assigned to rider A", bool(off_t) and order_rider(t1) == rider_a["id"])
+if off_t:
+    code, js = call("GET", f"/api/orders/{t1}/track", token=other["token"])
+    check("another customer cannot watch the order -> 403", code == 403, f"{code} {js}")
+    code, js = call("GET", f"/api/orders/{uuid.uuid4()}/track", token=cust["token"])
+    check("tracking an unknown order -> 404 as JSON", code == 404 and err_code(js) == "ORDER_NOT_FOUND", f"{code} {js}")
+
+    ev_header, ev_query = [], []
+    th1 = threading.Thread(target=sse_listen, args=(f"/api/orders/{t1}/track", ev_header),
+                           kwargs={"header_token": cust["token"]}, daemon=True)
+    th2 = threading.Thread(target=sse_listen, args=(f"/api/orders/{t1}/track", ev_query),
+                           kwargs={"query_token": cust["token"], "max_seconds": 6}, daemon=True)
+    th1.start()
+    th2.start()
+    time.sleep(3)
+    DROP_LAT, DROP_LNG = order_body["delivery"]["lat"], order_body["delivery"]["lng"]
+    call("POST", f"/api/orders/{t1}/status", {"status": "PICKED_UP"}, rider_a["token"])
+    time.sleep(1)
+    ping(rider_a, DROP_LAT + 0.03, DROP_LNG)      # about 3.3 km from the customer
+    time.sleep(2)
+    ping(rider_a, DROP_LAT + 0.01, DROP_LNG)      # about 1.1 km from the customer
+    time.sleep(2)
+    call("POST", f"/api/orders/{t1}/status", {"status": "DELIVERED"}, rider_a["token"])
+    th1.join(timeout=15)
+    th2.join(timeout=10)
+
+    names = [n for n, _ in ev_header]
+    check("stream starts with a snapshot event", names[:1] == ["snapshot"], names)
+    check("token in the URL (?token=) also works for the stream",
+          any(n == "snapshot" for n, _ in ev_query), ev_query)
+    locs = [d for n, d in ev_header if n == "location" and isinstance(d.get("eta_seconds"), (int, float))]
+    check("location events carry rider_location and an ETA", len(locs) >= 2 and all(d.get("rider_location") for d in locs), locs)
+    if len(locs) >= 2:
+        check("ETA shrinks as the rider gets closer", locs[-1]["eta_seconds"] < locs[0]["eta_seconds"],
+              [d["eta_seconds"] for d in locs])
+        check("ETA is sensible (between 1 minute and 1 hour)", 60 <= locs[0]["eta_seconds"] <= 3600, locs[0]["eta_seconds"])
+    statuses = [d.get("status") for n, d in ev_header if n == "status"]
+    check("status events arrive (PICKED_UP, DELIVERED)", "PICKED_UP" in statuses and "DELIVERED" in statuses, statuses)
+    check("stream closes after DELIVERED", not th1.is_alive())
 
 # 2) accept after the timeout is rejected and the next rider gets it
 print(f"  (waiting about {TTL + 4}s for an offer to expire...)")

@@ -3,6 +3,7 @@ package com.tomato.live.config;
 import com.tomato.live.auth.JwtAuthFilter;
 import com.tomato.live.auth.JwtService;
 import com.tomato.live.common.JsonErrorWriter;
+import jakarta.servlet.DispatcherType;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -31,6 +32,8 @@ public class SecurityConfig {
                 .cors(Customizer.withDefaults())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // SSE streams finish with an ASYNC dispatch; authentication was already checked at the start
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
                         .requestMatchers("/health", "/error",
                                 "/api/auth/**",
                                 "/api/eval/**",              // guarded by the EVAL_ENABLED flag, not by login
