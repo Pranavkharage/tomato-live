@@ -1,6 +1,6 @@
 # Architecture
 
-> Day 2 draft. Sections marked TODO are filled in as each module is built.
+> Day 3 draft. Sections marked TODO are filled in as each module is built.
 
 ## Overview
 One deployable Spring Boot app with clear modules:
@@ -13,20 +13,22 @@ com.tomato.live
 ├── eval/        test hook (feature-flagged)
 ├── order/       orders, state machine, idempotency
 ├── payment/     signed webhook verification + processing
-├── rider/       rider profile (capacity); location + offers (TODO)
+├── rider/       rider profile, in-memory location store, rider endpoints
 ├── restaurant/  restaurant profile
-├── dispatch/    TODO: async worker, atomic claims
+├── dispatch/    background worker, offer SQL, atomic accept
 ├── tracking/    TODO: SSE + ETA
 └── support/     TODO: AI support with tool calls
 ```
 
 ## Data model
 - `users(id, email, password_hash, name, role, created_at)`
-- `rider_profiles(user_id, capacity)`, `restaurant_profiles(user_id, name, lat, lng)`
+- `rider_profiles(user_id, capacity, active_orders)` with CHECK (0 <= active_orders <= capacity), `restaurant_profiles(user_id, name, lat, lng)`
 - `orders(id, customer_id, restaurant_id, rider_id, status, payment_status, total, delivery_lat, delivery_lng, ...)`
 - `order_items(id, order_id, name, quantity, unit_price)`
 - `idempotency_keys(customer_id, idem_key, request_hash, order_id)` PK (customer_id, idem_key)
 - `payment_events(event_id PK, order_id, type, received_at)`
+- `offers(id, order_id, rider_id, status PENDING|ACCEPTED|EXPIRED|DECLINED|CANCELLED, created_at, expires_at)`
+  with a partial unique index (one PENDING offer per order) and a unique (order_id, rider_id)
 
 ## Idempotent order creation
 `POST /api/orders` first runs `INSERT ... ON CONFLICT (customer_id, idem_key) DO NOTHING` in the same
@@ -53,6 +55,45 @@ the caller's role may make that move (403), business rules such as payment and r
 - Success applies `PENDING -> PAID` and `PLACED -> ACCEPTED` in one conditional update.
 - The paid `amount` must equal the order total (422 otherwise).
 
+## Rider locations (how writes scale)
+Riders ping every 5 seconds (100 riders = about 20 writes per second). A ping is one `ConcurrentHashMap.put`
+in memory: no database, no lock, no I/O. Only the LATEST position matters for dispatch, so there is nothing to
+store as history. "Nearest riders" scans the online riders (hundreds at most) with the haversine formula,
+which takes microseconds. A rider whose last ping is older than 60 seconds is offline and is never a candidate.
+Trade-off: a restart forgets positions until the next ping (at most 5 s), and a second app instance would
+need a shared store (Redis GEO or PostGIS). At this scale a single instance is simpler and faster.
+
+## Dispatch
+The dispatcher is a background thread, never part of an HTTP request. It wakes immediately when an order
+becomes READY (event after commit) and re-checks every second while offers are live or orders are waiting;
+with nothing to do it goes idle and stops touching the database.
+Each pass: (1) expire offers older than 30 s; (2) select READY orders with no rider and no live offer using
+`FOR UPDATE SKIP LOCKED` (two dispatchers can never take the same order); (3) for each order pick the nearest
+online rider within 10 km who has a free slot (active orders + live offers < capacity) and was not offered
+this order before; (4) insert one offer valid for 30 s.
+
+## Walkthrough answers
+**How do you prevent double assignment?** Safety is enforced when a rider accepts, not by trusting the dispatcher.
+`accept` runs three conditional UPDATEs in ONE transaction:
+1. `offers`: PENDING to ACCEPTED, only if the offer is not expired
+2. `orders`: set `rider_id`, only `WHERE status = 'READY' AND rider_id IS NULL`
+3. `rider_profiles`: `active_orders + 1`, only `WHERE active_orders < capacity`
+Each statement succeeds for exactly one of any number of concurrent callers (Postgres re-checks the WHERE
+after waiting for a row lock). If any step fails, the transaction rolls back and the caller gets 409. On top of that,
+the partial unique index allows only one live offer per order, and a CHECK constraint stops a rider above capacity
+even if the code had a bug.
+
+**What happens when a rider accepts after the timeout?** The accept update requires `expires_at > now()`,
+using the database clock, so it matches no row and the answer is 409 `OFFER_EXPIRED` even if the background
+sweeper has not yet marked the offer. The sweeper marks it EXPIRED within a second and the dispatcher offers
+the order to the next rider.
+
+**How do location writes scale?** See "Rider locations": an in-memory map write per ping, no database involved.
+
+**Capacity and slots.** A slot is taken at accept and given back when the order is DELIVERED or CANCELLED.
+The rider id is read after the status update of the order row, so a rider accepting at the same moment can
+never leak a slot.
+
 ## Decisions and trade-offs
 - **PostgreSQL**: atomic updates, unique constraints and row locks are what the no-double-assignment guarantee relies on.
 - **Stateless JWT auth**: roles live in the token, so authorization needs no DB lookup.
@@ -62,6 +103,10 @@ the caller's role may make that move (403), business rules such as payment and r
   PLACED to ACCEPTED itself. Trade-off: the restaurant cannot decline before accepting except by cancelling.
 - **Duplicate webhook returns 200**: providers retry deliveries, so acknowledging a known event id is safer than an error.
 - **Cancelling a paid order** does not refund (no refund flow in scope).
+- **Offers are polled** (`GET /offers`), not pushed: simpler and enough for the brief. A push channel would cut latency.
+- **A rider is never offered the same order twice**, so if every nearby rider ignores it, it waits for new riders and is
+  abandoned after 15 minutes (so an unservable order cannot keep the system busy forever).
+- **Dispatch idles when there is no work**, so the free database can sleep between tests.
 
 ## TODO
-Dispatch concurrency, location scaling and realtime tracking are documented here once built.
+Live tracking (SSE) and ETA, and the AI support endpoint, are documented here once built.

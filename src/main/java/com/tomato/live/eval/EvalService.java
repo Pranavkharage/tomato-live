@@ -74,13 +74,22 @@ public class EvalService {
 
         riderProfiles.saveAll(riderUsers.stream()
                 .map(u -> new RiderProfile(u.getId(), capacity)).toList());
-        restaurantProfiles.saveAll(restaurantUsers.stream()
-                .map(u -> new RestaurantProfile(u.getId(), u.getName(),
-                        jitter(near.lat()), jitter(near.lng()))).toList());
+
+        List<RestaurantProfile> restaurantProfileList = restaurantUsers.stream()
+                .map(u -> new RestaurantProfile(u.getId(), u.getName(), jitter(near.lat()), jitter(near.lng())))
+                .toList();
+        restaurantProfiles.saveAll(restaurantProfileList);
+
+        List<RestaurantActor> restaurantActors = new ArrayList<>(restaurantCount);
+        for (int i = 0; i < restaurantUsers.size(); i++) {
+            User u = restaurantUsers.get(i);
+            RestaurantProfile p = restaurantProfileList.get(i);
+            restaurantActors.add(new RestaurantActor(u.getId().toString(), token(u), p.getLat(), p.getLng()));
+        }
 
         return new EvalActorsResponse(
                 riderUsers.stream().map(u -> new RiderActor(u.getId().toString(), token(u), capacity)).toList(),
-                restaurantUsers.stream().map(u -> new RestaurantActor(u.getId().toString(), token(u))).toList(),
+                restaurantActors,
                 customerUsers.stream().map(u -> new CustomerActor(u.getId().toString(), token(u))).toList());
     }
 

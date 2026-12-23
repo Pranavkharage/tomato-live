@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomato.live.auth.AuthUser;
 import com.tomato.live.auth.Role;
 import com.tomato.live.common.ApiException;
+import com.tomato.live.dispatch.OfferStore;
 import com.tomato.live.order.OrderDtos.CreateOrderRequest;
 import com.tomato.live.order.OrderDtos.ItemRequest;
 import com.tomato.live.order.OrderDtos.OrderResponse;
@@ -19,6 +20,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,13 +32,18 @@ public class OrderService {
     private final RestaurantProfileRepository restaurants;
     private final IdempotencyStore idempotency;
     private final ObjectMapper mapper;
+    private final OfferStore offers;
+    private final ApplicationEventPublisher events;
 
     public OrderService(CustomerOrderRepository orders, RestaurantProfileRepository restaurants,
-                        IdempotencyStore idempotency, ObjectMapper mapper) {
+                        IdempotencyStore idempotency, ObjectMapper mapper,
+                        OfferStore offers, ApplicationEventPublisher events) {
         this.orders = orders;
         this.restaurants = restaurants;
         this.idempotency = idempotency;
         this.mapper = mapper;
+        this.offers = offers;
+        this.events = events;
     }
 
     public record CreateResult(OrderResponse order, boolean replayed) {
@@ -129,7 +136,7 @@ public class OrderService {
     @Transactional(readOnly = true)
     public OrderResponse get(AuthUser caller, UUID id) {
         CustomerOrder order = load(id);
-        assertParty(caller, order);
+        assertCanView(caller, order);
         return OrderResponse.from(order);
     }
 
@@ -185,6 +192,21 @@ public class OrderService {
         if (updated == 0) {
             throw ApiException.conflict("CONCURRENT_UPDATE", "The order was changed by someone else; reload and retry");
         }
+        if (target == OrderStatus.READY) {
+            events.publishEvent(new OrderReadyEvent(id)); // wake the dispatcher: find a rider now
+        }
+        if (target == OrderStatus.CANCELLED) {
+            offers.cancelPendingOffers(id); // nobody can accept a cancelled order
+        }
+        if (target == OrderStatus.CANCELLED || target == OrderStatus.DELIVERED) {
+            // Read the rider AFTER our own update of the row: a rider accepting at the same moment
+            // cannot slip past us, so the slot is always handed back.
+            UUID riderId = offers.currentRider(id);
+            if (riderId != null) {
+                offers.releaseSlot(riderId);
+                events.publishEvent(new OrderReadyEvent(id)); // a slot is free: waiting orders may go out
+            }
+        }
         return OrderResponse.from(load(id));
     }
 
@@ -208,6 +230,16 @@ public class OrderService {
         if (!party) {
             throw ApiException.forbidden("FORBIDDEN", "You are not a party to this order");
         }
+    }
+
+    /** Like assertParty, but a rider may also read an order they have a live offer for. */
+    private void assertCanView(AuthUser caller, CustomerOrder o) {
+        if (caller.role() == Role.RIDER
+                && (o.getRiderId() == null || !o.getRiderId().equals(caller.id()))
+                && offers.hasPendingOffer(o.getId(), caller.id())) {
+            return;
+        }
+        assertParty(caller, o);
     }
 
     private CustomerOrder load(UUID id) {

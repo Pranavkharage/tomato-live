@@ -2,8 +2,8 @@
 
 Order dispatch and live tracking backend (Spring Boot + PostgreSQL). Built solo for Round 2.
 
-> **Status: Day 2.** Auth/roles, orders with idempotent creation, the order state machine and the
-> signed payment webhook work. Rider locations, dispatch, live tracking and AI support are in progress.
+> **Status: Day 3.** Auth/roles, orders (idempotent), the state machine, signed payments, rider locations
+> and dispatch with 30-second offers work. Live tracking (SSE + ETA) and AI support are in progress.
 
 - Live API: _add Render URL here_
 - API docs (Swagger): `<live-url>/docs`
@@ -26,6 +26,7 @@ Java 17 · Spring Boot 3.3 · Spring Security (JWT) · Spring Data JPA · Postgr
 | `EVAL_ENABLED` | `true` exposes `POST /api/eval/actors` for the automated tests |
 | `PAYMENT_WEBHOOK_SECRET` | HMAC secret for payment webhooks (`whsec_aiopen_r2_test` for the contest) |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin account created on first start |
+| `DISPATCH_RADIUS_KM`, `DISPATCH_OFFER_TTL_SECONDS`, `RIDER_OFFLINE_AFTER_SECONDS` | Optional: 10 km, 30 s, 60 s by default |
 | `PORT` | Set automatically by Render |
 
 ## Deploy (Render)
@@ -42,7 +43,12 @@ Health check path: `/health`.
 | `GET /api/orders` | any role | My latest 50 orders |
 | `POST /api/orders/{id}/status` | role-dependent | Move the order, body `{"status":"READY"}` |
 | `POST /api/payments/webhook` | payment provider | Signed webhook (see below) |
-| `POST /api/eval/actors` | test hook | Create riders/restaurants/customers with tokens |
+| `POST /api/riders/{id}/location` | RIDER (self) | Location ping, body `{"lat":..,"lng":..}` (memory only, fast) |
+| `GET /api/riders/{id}/location` | RIDER (self) | My last location and whether I count as online |
+| `GET /api/riders/{id}/offers` | RIDER (self) | `{"offers":[{"offer_id","order_id",...}]}` live offers |
+| `POST /api/riders/{id}/offers/{offerId}/accept` | RIDER (self) | Accept an offer (see rules below) |
+| `POST /api/riders/{id}/offers/{offerId}/decline` | RIDER (self) | Decline so the next rider gets it now |
+| `POST /api/eval/actors` | test hook | Create riders/restaurants/customers with tokens (restaurants also return `lat`,`lng`) |
 | `GET /api/admin/users` | ADMIN | List users |
 
 ### Create an order
@@ -80,6 +86,18 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the w
 - `amount` must equal the order total, otherwise **422**.
 - Helper to generate a signed request: `python scripts/sign-webhook.py <order_id> <amount> <base_url>`
 
+### Dispatch rules
+- When an order becomes READY, a background worker offers it to the **nearest online rider** within 10 km who has a free slot
+  (riders silent for 60 s are offline). The rider has **30 seconds** to accept; otherwise the offer expires and the next rider is tried.
+- Accept answers: **200** got it (repeating is harmless) / **409 `OFFER_EXPIRED`** too late / **409 `ORDER_NOT_AVAILABLE`** cancelled or taken /
+  **409 `RIDER_AT_CAPACITY`** already carrying the maximum / **404** not your offer.
+- A rider carries at most `capacity` orders; the slot is freed when the order is DELIVERED or CANCELLED.
+
+## Test scripts (Python 3, no installs)
+- `python scripts/smoke-test.py <base_url>`: checks the whole flow, prints PASS/FAIL per check (about 1.5 minutes).
+- `python scripts/simulator.py <base_url> 100 300 120`: 100 riders, 300 orders in 2 minutes; verifies zero double assignment and capacity.
+- `python scripts/sign-webhook.py <order_id> <amount> <base_url>`: prints a correctly signed webhook.
+
 ## Feature status
 | Requirement | Status |
 |---|---|
@@ -88,8 +106,10 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the w
 | OpenAPI docs at `/docs` | Done |
 | M2 Order state machine, idempotent creation | Done (Day 2) |
 | M6 Payments webhook (signature, replay, idempotency) | Done (Day 2) |
-| M3 Rider location store | Not started |
-| M4 Dispatch | Not started |
+| G1 Integration tests for dispatch races | Unit tests done; race check via `scripts/simulator.py` |
+| G2 Simulator script | Done (Day 3) |
+| M3 Rider location store (in-memory, offline after 60 s) | Done (Day 3) |
+| M4 Dispatch (nearest rider, 30 s offers, no double assignment, capacity) | Done (Day 3) |
 | M5 Live tracking + ETA | Not started |
 | M7 AI support | Not started |
 
@@ -100,3 +120,4 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the w
 ## AI usage log
 - Day 1: used Claude to plan the architecture and scaffold the project (auth, error format, eval hook). I reviewed the code and can explain it.
 - Day 2: used Claude to design and draft orders, idempotency, the state machine and the webhook verifier. I reviewed and tested them.
+- Day 3: used Claude to design and draft rider locations, the dispatch worker and the offer/accept flow, and the test scripts. I reviewed and tested them.

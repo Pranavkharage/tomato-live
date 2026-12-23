@@ -64,3 +64,26 @@ CREATE TABLE IF NOT EXISTS payment_events (
     type        VARCHAR(60)  NOT NULL,
     received_at TIMESTAMPTZ  NOT NULL
 );
+
+-- ---------- Day 3: dispatch ----------
+-- How many orders a rider is carrying right now. The CHECK is a second line of defence:
+-- even a bug in the code could not push a rider above capacity.
+ALTER TABLE rider_profiles
+    ADD COLUMN IF NOT EXISTS active_orders INT NOT NULL DEFAULT 0
+    CHECK (active_orders >= 0 AND active_orders <= capacity);
+
+CREATE TABLE IF NOT EXISTS offers (
+    id           UUID PRIMARY KEY,
+    order_id     UUID        NOT NULL REFERENCES orders (id),
+    rider_id     UUID        NOT NULL REFERENCES users (id),
+    status       VARCHAR(20) NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL,
+    expires_at   TIMESTAMPTZ NOT NULL,
+    responded_at TIMESTAMPTZ
+);
+-- At most ONE live offer per order, and a rider is never offered the same order twice.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_offers_one_pending_per_order ON offers (order_id) WHERE status = 'PENDING';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_offers_order_rider ON offers (order_id, rider_id);
+CREATE INDEX IF NOT EXISTS idx_offers_rider_pending ON offers (rider_id) WHERE status = 'PENDING';
+CREATE INDEX IF NOT EXISTS idx_offers_pending_expiry ON offers (expires_at) WHERE status = 'PENDING';
+CREATE INDEX IF NOT EXISTS idx_orders_dispatch ON orders (updated_at) WHERE status = 'READY' AND rider_id IS NULL;
