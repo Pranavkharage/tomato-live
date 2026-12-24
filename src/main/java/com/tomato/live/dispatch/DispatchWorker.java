@@ -29,6 +29,7 @@ public class DispatchWorker {
     private static final Logger log = LoggerFactory.getLogger(DispatchWorker.class);
 
     private final DispatchService service;
+    private final OfferPollCache pollCache;
     private final long stuckRetryMs;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
@@ -41,9 +42,10 @@ public class DispatchWorker {
     private final AtomicBoolean active = new AtomicBoolean(true); // true at boot: handle anything left over
     private final AtomicLong nextRunAt = new AtomicLong(0);
 
-    public DispatchWorker(DispatchService service,
+    public DispatchWorker(DispatchService service, OfferPollCache pollCache,
                           @Value("${app.dispatch.stuck-retry-ms:5000}") long stuckRetryMs) {
         this.service = service;
+        this.pollCache = pollCache;
         this.stuckRetryMs = stuckRetryMs;
     }
 
@@ -76,6 +78,8 @@ public class DispatchWorker {
             int guard = 0;
             do {
                 result = service.dispatchOnce();
+                // the offers are committed now: riders must be allowed to see them on their next poll
+                result.offeredRiders().forEach(pollCache::invalidate);
             } while (result.offersCreated() > 0 && ++guard < 20);
         } catch (Exception e) {
             log.error("Dispatch pass failed, will retry", e);

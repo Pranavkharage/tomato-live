@@ -10,6 +10,7 @@ import com.tomato.live.rider.RiderDtos.OfferActionResponse;
 import com.tomato.live.rider.RiderDtos.OfferView;
 import com.tomato.live.rider.RiderLocationStore;
 import com.tomato.live.rider.RiderLocationStore.Candidate;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -35,18 +36,20 @@ public class DispatchService {
 
     private static final int CANDIDATES_PER_ORDER = 25;
 
-    public record DispatchResult(int offersCreated, boolean pendingOffers, boolean stuckOrders) {
+    public record DispatchResult(int offersCreated, boolean pendingOffers, boolean stuckOrders, Set<UUID> offeredRiders) {
     }
 
     private final OfferStore offers;
     private final RiderLocationStore locations;
     private final ApplicationEventPublisher events;
+    private final OfferPollCache pollCache;
     private final double radiusKm;
     private final int offerTtlSeconds;
     private final int batchSize;
     private final int maxOrderAgeMinutes;
 
     public DispatchService(OfferStore offers, RiderLocationStore locations, ApplicationEventPublisher events,
+                           OfferPollCache pollCache,
                            @Value("${app.dispatch.radius-km:10}") double radiusKm,
                            @Value("${app.dispatch.offer-ttl-seconds:30}") int offerTtlSeconds,
                            @Value("${app.dispatch.batch-size:100}") int batchSize,
@@ -54,6 +57,7 @@ public class DispatchService {
         this.offers = offers;
         this.locations = locations;
         this.events = events;
+        this.pollCache = pollCache;
         this.radiusKm = radiusKm;
         this.offerTtlSeconds = offerTtlSeconds;
         this.batchSize = batchSize;
@@ -69,6 +73,7 @@ public class DispatchService {
         List<PendingOrder> pending = offers.lockOrdersNeedingOffer(batchSize, maxOrderAgeMinutes);
         int created = 0;
         boolean stuck = false;
+        Set<UUID> offeredRiders = new HashSet<>();
 
         if (!pending.isEmpty()) {
             Set<UUID> online = locations.onlineRiderIds();
@@ -87,6 +92,7 @@ public class DispatchService {
                     if (offers.createOffer(order.orderId(), c.riderId(), offerTtlSeconds)) {
                         s.pending++;
                         created++;
+                        offeredRiders.add(c.riderId());
                         offered = true;
                         break;
                     }
@@ -96,14 +102,25 @@ public class DispatchService {
                 }
             }
         }
-        return new DispatchResult(created, offers.anyPending(), stuck);
+        return new DispatchResult(created, offers.anyPending(), stuck, offeredRiders);
     }
 
     // ------------------------------------------------------------------ rider-facing
 
-    @Transactional(readOnly = true)
+    /**
+     * The most frequent request in the system (every rider polls). No transaction on purpose, so a poll that is
+     * answered from memory never touches a database connection at all.
+     */
     public List<OfferView> listOffers(UUID riderId) {
-        return offers.pendingForRider(riderId);
+        if (pollCache.knownEmpty(riderId)) {
+            return List.of();
+        }
+        long version = pollCache.version(riderId); // read BEFORE the query (see OfferPollCache)
+        List<OfferView> found = offers.pendingForRider(riderId);
+        if (found.isEmpty()) {
+            pollCache.markEmpty(riderId, version);
+        }
+        return found;
     }
 
     @Transactional

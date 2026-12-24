@@ -33,6 +33,9 @@ spring:
 server:
   port: ${PORT:8080}
   shutdown: graceful
+  tomcat:
+    threads:
+      max: ${TOMCAT_MAX_THREADS:60}   # a tiny CPU gains nothing from 200 threads; extra requests simply queue
 
 app:
   jwt:

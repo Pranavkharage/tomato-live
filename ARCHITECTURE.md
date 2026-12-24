@@ -72,6 +72,12 @@ Each pass: (1) expire offers older than 30 s; (2) select READY orders with no ri
 online rider within 10 km who has a free slot (active orders + live offers < capacity) and was not offered
 this order before; (4) insert one offer valid for 30 s.
 
+## Polling cost
+Riders poll `GET /offers` constantly (100 riders every 1.5 s is about 67 database queries per second, nearly all returning nothing).
+`OfferPollCache` answers from memory for riders known to have no offers. Offers can only appear through the dispatcher, which
+invalidates the rider's entry after its insert has committed; a version counter makes sure a slow poll can never overwrite a newer
+invalidation, and an "empty" mark also expires after 10 s as a safety net. Rider pings never touch the database either.
+
 ## Realtime tracking
 **Transport: SSE, not WebSocket.** Tracking only sends data from server to client, SSE needs no extra protocol
 (it is plain HTTP), works through proxies, and browsers reconnect by themselves. A WebSocket would add a second
