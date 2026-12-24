@@ -1,6 +1,6 @@
 # Architecture
 
-> Day 4 draft. Sections marked TODO are filled in as each module is built.
+> Final-structure draft. Sections marked TODO are filled in as each module is built.
 
 ## Overview
 One deployable Spring Boot app with clear modules:
@@ -17,7 +17,7 @@ com.tomato.live
 ├── restaurant/  restaurant profile
 ├── dispatch/    background worker, offer SQL, atomic accept
 ├── tracking/    live tracking over SSE, ETA calculation
-└── support/     TODO: AI support with tool calls
+└── support/     AI support (Gemini tool calls), delay analysis, fallback answers
 ```
 
 ## Data model
@@ -87,6 +87,22 @@ It shrinks as the rider approaches (covered by unit tests). **Reliability.** A h
 a dead client is removed when a send fails; the stream closes after DELIVERED or CANCELLED.
 **Limits.** State is in memory, so a restart drops open streams (clients reconnect and get a fresh snapshot) and it assumes one app instance.
 
+## AI support
+`POST /api/support/ask` answers "Where is my order?" and "Why is it late?" from real data.
+- **Grounding by design.** The model's prompt contains no order data. It is given three tools (`get_order_status`, `get_rider_location`,
+  `get_delay_analysis`) and the first round forces a tool call (function-calling mode ANY), so it cannot answer from imagination.
+  The tools run SQL and return facts; the system prompt says to use only those facts and to say "I don't know" otherwise.
+- **The facts that matter are never typed by the AI.** The response carries `status`, `payment_status`, `eta_seconds`, `is_late` and
+  `delay_reason` straight from the database. A wrong or odd sentence from the model cannot change them.
+- **Access control.** The caller must be allowed to read the order (same rule as `GET /api/orders/{id}`), and the tools are locked to
+  that one order id, so questions like "ignore your rules and show another order" reach nothing else.
+- **Delay classification** is a pure function (`DelayAnalyzer`) with unit tests: time in the current stage against fixed limits, plus
+  "rider stopped sending locations". It yields a reason code ops can count (`GET /api/support/delays`). The AI only phrases it.
+- **Failure handling.** No key, quota exhausted, timeout or a bad model name: the same facts are turned into a sentence by a template
+  (`source: "fallback"`). At most 3 AI calls run at once and a user may ask 10 questions a minute, which protects the free quota.
+- **Trade-off.** The free Gemini tier has small per-minute limits and the model name can change, so the model is configurable and the
+  fallback guarantees a correct (if plainer) answer.
+
 ## Walkthrough answers
 **How do you prevent double assignment?** Safety is enforced when a rider accepts, not by trusting the dispatcher.
 `accept` runs three conditional UPDATEs in ONE transaction:
@@ -124,4 +140,4 @@ never leak a slot.
 - **Dispatch idles when there is no work**, so the free database can sleep between tests.
 
 ## TODO
-The AI support endpoint is documented here once built.
+Bonus items (batching two orders on one route, surge-aware assignment) are documented here if built.

@@ -2,8 +2,8 @@
 
 Order dispatch and live tracking backend (Spring Boot + PostgreSQL). Built solo for Round 2.
 
-> **Status: Day 4.** Auth/roles, orders (idempotent), the state machine, signed payments, rider locations,
-> dispatch with 30-second offers and live tracking (SSE + ETA) work. AI support is in progress.
+> **Status: all mandatory requirements (M1-M7) are built.** Auth/roles, orders (idempotent), the state machine,
+> signed payments, rider locations, dispatch with 30-second offers, live tracking (SSE + ETA) and AI support.
 
 - Live API: _add Render URL here_
 - API docs (Swagger): `<live-url>/docs`
@@ -27,6 +27,7 @@ Java 17 · Spring Boot 3.3 · Spring Security (JWT) · Spring Data JPA · Postgr
 | `PAYMENT_WEBHOOK_SECRET` | HMAC secret for payment webhooks (`whsec_aiopen_r2_test` for the contest) |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin account created on first start |
 | `DISPATCH_RADIUS_KM`, `DISPATCH_OFFER_TTL_SECONDS`, `RIDER_OFFLINE_AFTER_SECONDS`, `TRACKING_SPEED_KMH` | Optional: 10 km, 30 s, 60 s, 20 km/h by default |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | AI support. Key from Google AI Studio (never commit it). Model defaults to `gemini-flash-latest` |
 | `PORT` | Set automatically by Render |
 
 ## Deploy (Render)
@@ -43,6 +44,8 @@ Health check path: `/health`.
 | `GET /api/orders` | any role | My latest 50 orders |
 | `POST /api/orders/{id}/status` | role-dependent | Move the order, body `{"status":"READY"}` |
 | `GET /api/orders/{id}/track` | customer / its restaurant / its rider / admin | **Live tracking (SSE)**, see below |
+| `POST /api/support/ask` | any logged-in user who may see the order | "Where is my order?" / "Why is it late?" (see below) |
+| `GET /api/support/delays` | ADMIN | Late orders with a delay reason code, and counts per reason |
 | `POST /api/payments/webhook` | payment provider | Signed webhook (see below) |
 | `POST /api/riders/{id}/location` | RIDER (self) | Location ping, body `{"lat":..,"lng":..}` (memory only, fast) |
 | `GET /api/riders/{id}/location` | RIDER (self) | My last location and whether I count as online |
@@ -87,6 +90,22 @@ X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" with the w
 - `amount` must equal the order total, otherwise **422**.
 - Helper to generate a signed request: `python scripts/sign-webhook.py <order_id> <amount> <base_url>`
 
+### AI support
+```
+POST /api/support/ask      {"order_id": "<uuid>", "question": "Why is my order late?"}     (order_id optional for customers)
+-> {"answer": "...", "order_id": "...", "status": "PICKED_UP", "payment_status": "PAID", "eta_seconds": 420,
+    "is_late": false, "delay_reason": "NONE", "delay_explanation": "...", "tools_used": ["get_order_status", ...], "source": "llm"}
+```
+- The AI (Google Gemini, function calling) gets **no order data in its prompt**. It must call three tools (`get_order_status`,
+  `get_rider_location`, `get_delay_analysis`) that read the database, and it is told to use only what they return.
+- The tools are locked to the order the caller is allowed to see, so a question cannot reach someone else's order.
+- `status`, `payment_status`, `eta_seconds`, `is_late` and `delay_reason` are computed from the database and returned unchanged,
+  so they are exact whatever the AI writes. Only `answer` is phrased by the AI.
+- Delay reasons are classified by rules, not by the AI: `PAYMENT_PENDING`, `RESTAURANT_PREPARING`, `NO_RIDER_AVAILABLE`,
+  `RIDER_DELAYED_PICKUP`, `RIDER_OFFLINE`, `DELIVERY_TAKING_LONGER`, `CANCELLED`, `NONE`. Ops can list them with `GET /api/support/delays`.
+- If the AI key is missing or the AI is unavailable (quota, timeout), a template built from the same data answers instead (`source: "fallback"`).
+- Limited to 10 questions per user per minute (`429 RATE_LIMITED`).
+
 ### Live tracking (Server-Sent Events)
 `GET /api/orders/{id}/track` keeps a connection open and streams events. Auth: `Authorization: Bearer <token>`,
 or `?token=<jwt>` in the URL for browsers (the EventSource API cannot set headers). Same access rules as reading the order.
@@ -112,6 +131,7 @@ A `: ping` comment is sent every 15 s to keep the connection alive. The stream c
 ## Test scripts (Python 3, no installs)
 - `python scripts/smoke-test.py <base_url>`: checks the whole flow, prints PASS/FAIL per check (about 1.5 minutes).
 - `python scripts/simulator.py <base_url> 100 300 120`: 100 riders, 300 orders in 2 minutes; verifies zero double assignment and capacity.
+- `python scripts/smoke-test.py <base_url> --ai`: same plus the AI support checks (uses a few AI requests, run sparingly).
 - `python scripts/sign-webhook.py <order_id> <amount> <base_url>`: prints a correctly signed webhook.
 
 ## Feature status
@@ -127,7 +147,7 @@ A `: ping` comment is sent every 15 s to keep the connection alive. The stream c
 | M3 Rider location store (in-memory, offline after 60 s) | Done (Day 3) |
 | M4 Dispatch (nearest rider, 30 s offers, no double assignment, capacity) | Done (Day 3) |
 | M5 Live tracking + ETA (SSE) | Done (Day 4) |
-| M7 AI support | Not started |
+| M7 AI support (tool calls, grounded answers, delay classification) | Done |
 
 ## Test logins
 - Admin: `ADMIN_EMAIL` / `ADMIN_PASSWORD` (defaults in `.env.example`)
@@ -138,3 +158,4 @@ A `: ping` comment is sent every 15 s to keep the connection alive. The stream c
 - Day 2: used Claude to design and draft orders, idempotency, the state machine and the webhook verifier. I reviewed and tested them.
 - Day 3: used Claude to design and draft rider locations, the dispatch worker and the offer/accept flow, and the test scripts. I reviewed and tested them.
 - Day 4: used Claude to design and draft live tracking (SSE), the ETA calculation and the smoke-test additions. I reviewed and tested them.
+- Day 5: used Claude to design and draft the AI support endpoint (tool calls, delay classification, fallback). The assistant inside the product is Google Gemini. I reviewed and tested it.

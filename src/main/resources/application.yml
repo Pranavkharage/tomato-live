@@ -40,6 +40,13 @@ app:
     ttl-minutes: ${JWT_TTL_MINUTES:720}
   eval:
     enabled: ${EVAL_ENABLED:false}
+  support:
+    rate-limit-per-minute: 10
+    max-concurrent-llm: 3
+    gemini:
+      api-key: ${GEMINI_API_KEY:}                            # leave empty: answers come from the data-only fallback
+      model: ${GEMINI_MODEL:gemini-flash-latest}
+      timeout-seconds: 20
   tracking:
     speed-kmh: ${TRACKING_SPEED_KMH:20}                      # average speed used for the ETA
   dispatch:
