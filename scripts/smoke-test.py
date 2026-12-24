@@ -398,7 +398,7 @@ if RUN_AI and t1:
         check("status in the response is the real one (DELIVERED)", js.get("status") == "DELIVERED", js.get("status"))
         check("the AI answered using tool calls (source=llm, tools_used not empty)",
               js.get("source") == "llm" and bool(js.get("tools_used")),
-              f"source={js.get('source')} -> set GEMINI_API_KEY / GEMINI_MODEL on the server and check its logs")
+              f"source={js.get('source')} reason={js.get('fallback_reason')} -> NOT_CONFIGURED: set GEMINI_API_KEY; AI_UNAVAILABLE: check the Render logs for lines with Gemini")
         check("a delivered order is not reported as late", js.get("is_late") is False, js)
 
     placed = None

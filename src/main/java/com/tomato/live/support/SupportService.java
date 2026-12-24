@@ -65,8 +65,13 @@ public class SupportService {
         String answer = null;
         List<String> toolsUsed = List.of();
         String source = "fallback";
+        String fallbackReason = null;
 
-        if (gemini.isConfigured() && llmPermits.tryAcquire()) {
+        if (!gemini.isConfigured()) {
+            fallbackReason = "NOT_CONFIGURED";
+        } else if (!llmPermits.tryAcquire()) {
+            fallbackReason = "AI_BUSY";
+        } else {
             try {
                 Optional<GeminiClient.Outcome> outcome = gemini.converse(systemPrompt(orderId), question,
                         (name, args) -> runTool(name, args, orderId, facts, rider, analysis));
@@ -74,6 +79,8 @@ public class SupportService {
                     answer = outcome.get().answer();
                     toolsUsed = outcome.get().toolsUsed();
                     source = "llm";
+                } else {
+                    fallbackReason = "AI_UNAVAILABLE";
                 }
             } finally {
                 llmPermits.release();
@@ -86,7 +93,7 @@ public class SupportService {
 
         return new AskResponse(answer, orderId.toString(), facts.status(), facts.paymentStatus(),
                 facts.terminal() ? null : rider.etaSeconds(), analysis.late(), analysis.reason().name(),
-                analysis.explanation(), toolsUsed, source);
+                analysis.explanation(), toolsUsed, source, fallbackReason);
     }
 
     /** Ops view: every unfinished order that is late, with a reason code, plus counts per reason. */

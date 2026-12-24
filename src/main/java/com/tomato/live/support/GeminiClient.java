@@ -79,12 +79,13 @@ public class GeminiClient {
             user.putArray("parts").addObject().put("text", question);
 
             List<String> toolsUsed = new ArrayList<>();
+            long deadline = System.nanoTime() + Duration.ofSeconds(45).toNanos();
             for (int round = 0; round < MAX_ROUNDS; round++) {
                 // round 0: the model MUST call a tool; later rounds it may answer
                 root.putObject("toolConfig").putObject("functionCallingConfig")
                         .put("mode", round == 0 ? "ANY" : "AUTO");
 
-                JsonNode reply = post(root);
+                JsonNode reply = post(root, deadline);
                 if (reply == null) {
                     return Optional.empty();
                 }
@@ -136,20 +137,46 @@ public class GeminiClient {
         }
     }
 
-    private JsonNode post(ObjectNode body) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(BASE_URL + model + ":generateContent"))
-                .timeout(Duration.ofSeconds(timeoutSeconds))
-                .header("Content-Type", "application/json")
-                .header("x-goog-api-key", apiKey) // header, not URL: the key can never end up in a log line
-                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
-                .build();
-        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-        if (response.statusCode() != 200) {
-            String snippet = response.body() == null ? "" : response.body().substring(0, Math.min(300, response.body().length()));
-            log.warn("Gemini answered HTTP {} for model '{}': {}", response.statusCode(), model, snippet);
-            return null;
+    /**
+     * One call to Gemini. Temporary problems (timeouts, 429, 500-504) are retried once; everything must fit
+     * inside the overall deadline so a customer never waits long. Returns null when it did not work out.
+     */
+    private JsonNode post(ObjectNode body, long deadlineNanos) throws IOException, InterruptedException {
+        String json = mapper.writeValueAsString(body);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000;
+            if (remainingMs < 3000) {
+                log.warn("Gemini: out of time budget");
+                return null;
+            }
+            HttpRequest request = HttpRequest.newBuilder(URI.create(BASE_URL + model + ":generateContent"))
+                    .timeout(Duration.ofMillis(Math.min(timeoutSeconds * 1000L, remainingMs)))
+                    .header("Content-Type", "application/json")
+                    .header("x-goog-api-key", apiKey) // header, not URL: the key can never end up in a log line
+                    .POST(HttpRequest.BodyPublishers.ofString(json))
+                    .build();
+            try {
+                HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                int code = response.statusCode();
+                if (code == 200) {
+                    return mapper.readTree(response.body());
+                }
+                String text = response.body() == null ? "" : response.body();
+                log.warn("Gemini answered HTTP {} for model '{}' (attempt {}): {}", code, model, attempt + 1,
+                        text.substring(0, Math.min(300, text.length())));
+                boolean temporary = code == 429 || code == 500 || code == 502 || code == 503 || code == 504;
+                if (!temporary || attempt == 1) {
+                    return null;
+                }
+            } catch (IOException e) { // timeouts, resets, unreadable body
+                log.warn("Gemini request failed (attempt {}): {}", attempt + 1, e.toString());
+                if (attempt == 1) {
+                    return null;
+                }
+            }
+            Thread.sleep(1200);
         }
-        return mapper.readTree(response.body());
+        return null;
     }
 
     private ArrayNode toolDeclarations() {

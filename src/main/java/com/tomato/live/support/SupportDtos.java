@@ -26,7 +26,8 @@ public final class SupportDtos {
 
     /**
      * status, payment_status, eta_seconds, is_late and delay_reason come from the database and are always exact.
-     * Only "answer" is phrased by the AI (source = "llm") or by a template (source = "fallback").
+     * Only "answer" is phrased by the AI (source = "llm") or by a template (source = "fallback", with fallback_reason
+     * NOT_CONFIGURED, AI_BUSY or AI_UNAVAILABLE).
      */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record AskResponse(
@@ -39,7 +40,8 @@ public final class SupportDtos {
             @JsonProperty("delay_reason") String delayReason,
             @JsonProperty("delay_explanation") String delayExplanation,
             @JsonProperty("tools_used") List<String> toolsUsed,
-            String source) {
+            String source,
+            @JsonProperty("fallback_reason") String fallbackReason) {
     }
 
     public record LateOrder(

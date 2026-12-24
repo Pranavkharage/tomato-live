@@ -103,7 +103,7 @@ POST /api/support/ask      {"order_id": "<uuid>", "question": "Why is my order l
   so they are exact whatever the AI writes. Only `answer` is phrased by the AI.
 - Delay reasons are classified by rules, not by the AI: `PAYMENT_PENDING`, `RESTAURANT_PREPARING`, `NO_RIDER_AVAILABLE`,
   `RIDER_DELAYED_PICKUP`, `RIDER_OFFLINE`, `DELIVERY_TAKING_LONGER`, `CANCELLED`, `NONE`. Ops can list them with `GET /api/support/delays`.
-- If the AI key is missing or the AI is unavailable (quota, timeout), a template built from the same data answers instead (`source: "fallback"`).
+- If the AI key is missing or the AI is unavailable (quota, timeout), a template built from the same data answers instead (`source: "fallback"`, and `fallback_reason` says why: `NOT_CONFIGURED`, `AI_BUSY` or `AI_UNAVAILABLE`). A temporary AI error is retried once.
 - Limited to 10 questions per user per minute (`429 RATE_LIMITED`).
 
 ### Live tracking (Server-Sent Events)
