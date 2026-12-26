@@ -12,5 +12,6 @@ WORKDIR /app
 COPY --from=build /build/target/tomato-live.jar app.jar
 EXPOSE 8080
 # Small-memory friendly JVM settings (Render free instances are tiny)
-ENV JAVA_OPTS="-XX:+UseSerialGC -XX:MaxRAMPercentage=65 -Xss512k"
+# C1-only JIT: on a 0.1 CPU the optimising compiler steals more CPU than it gives back
+ENV JAVA_OPTS="-XX:TieredStopAtLevel=1 -XX:+UseSerialGC -XX:MaxRAMPercentage=65 -Xss512k"
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar app.jar"]

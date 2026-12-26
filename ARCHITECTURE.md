@@ -72,6 +72,16 @@ Each pass: (1) expire offers older than 30 s; (2) select READY orders with no ri
 online rider within 10 km who has a free slot (active orders + live offers < capacity) and was not offered
 this order before; (4) insert one offer valid for 30 s.
 
+## Bonus: surge-aware assignment and rate limiting
+**Surge.** Each READY order remembers how long it has waited (`now() - updated_at`). The dispatcher's search radius for that order is
+`base x min(3, 1 + waited / 20 s)`. Normal orders never see a difference (waited is 0, radius is the base), so the behaviour that was verified
+by the simulator is unchanged; only stranded orders reach further. `DispatchService.stats()` compares waiting orders with online riders that
+have a free slot: NORMAL, BUSY (demand >= supply) or SURGE (demand >= 2x supply).
+**Rate limiting.** One in-memory sliding-window class (`SlidingWindowLimiter`) used in three places: order creation per customer,
+failed logins per email (cleared on success; it also saves BCrypt CPU during a guessing attack) and AI questions per user. Limits sit only
+where abuse is cheap and honest use is rare. Rider location, offer polling and accept are intentionally unlimited because they are
+high-frequency by design and the dispatch guarantee must not depend on a limiter.
+
 ## Polling cost
 Riders poll `GET /offers` constantly (100 riders every 1.5 s is about 67 database queries per second, nearly all returning nothing).
 `OfferPollCache` answers from memory for riders known to have no offers. Offers can only appear through the dispatcher, which
@@ -131,6 +141,13 @@ the order to the next rider.
 The rider id is read after the status update of the order row, so a rider accepting at the same moment can
 never leak a slot.
 
+## Free-tier tuning
+The service runs on a free instance with about 0.1 CPU, so CPU per request is the scarce resource. What was done: rider pings never touch the
+database; empty offer polls are answered from memory; Tomcat threads are capped at 60; the JVM uses the C1 compiler only (the optimising compiler
+costs more CPU than it saves on such a small CPU); dispatch idles when there is no work so the free database can sleep. Measured with
+`scripts/simulator.py` (100 riders, 300 orders in 2 minutes): zero double assignments and no rider over capacity in every run; latency under that
+load is limited by the free CPU, and an always-on larger instance is the straightforward fix if more throughput is needed.
+
 ## Decisions and trade-offs
 - **PostgreSQL**: atomic updates, unique constraints and row locks are what the no-double-assignment guarantee relies on.
 - **Stateless JWT auth**: roles live in the token, so authorization needs no DB lookup.
@@ -146,4 +163,4 @@ never leak a slot.
 - **Dispatch idles when there is no work**, so the free database can sleep between tests.
 
 ## TODO
-Bonus items (batching two orders on one route, surge-aware assignment) are documented here if built.
+Batching two orders on one route is not implemented (it would need route planning and a different capacity model); the other two bonus items are described above.

@@ -22,7 +22,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class OfferStore {
 
-    public record PendingOrder(UUID orderId, double pickupLat, double pickupLng) {
+    public record PendingOrder(UUID orderId, double pickupLat, double pickupLng, long waitedSeconds) {
     }
 
     public record OfferRow(UUID id, UUID orderId, UUID riderId, String status) {
@@ -64,7 +64,8 @@ public class OfferStore {
      * FOR UPDATE SKIP LOCKED: if two dispatchers run at once, each gets different orders, never the same one.
      */
     public List<PendingOrder> lockOrdersNeedingOffer(int limit, int maxAgeMinutes) {
-        return jdbc.query("SELECT o.id AS order_id, r.lat, r.lng "
+        return jdbc.query("SELECT o.id AS order_id, r.lat, r.lng, "
+                + "CAST(EXTRACT(EPOCH FROM (now() - o.updated_at)) AS bigint) AS waited "
                 + "FROM orders o JOIN restaurant_profiles r ON r.user_id = o.restaurant_id "
                 + "WHERE o.status = 'READY' AND o.rider_id IS NULL "
                 + "AND o.updated_at > now() - (CAST(? AS integer) * interval '1 minute') "
@@ -72,7 +73,7 @@ public class OfferStore {
                 + "ORDER BY o.updated_at ASC LIMIT ? "
                 + "FOR UPDATE OF o SKIP LOCKED",
                 (rs, i) -> new PendingOrder(rs.getObject("order_id", UUID.class),
-                        rs.getDouble("lat"), rs.getDouble("lng")),
+                        rs.getDouble("lat"), rs.getDouble("lng"), Math.max(0L, rs.getLong("waited"))),
                 maxAgeMinutes, limit);
     }
 
@@ -118,6 +119,18 @@ public class OfferStore {
                 + "VALUES (?, ?, ?, 'PENDING', now(), now() + (CAST(? AS integer) * interval '1 second')) "
                 + "ON CONFLICT DO NOTHING",
                 UUID.randomUUID(), orderId, riderId, ttlSeconds) == 1;
+    }
+
+    /** READY orders still waiting for a rider (same age limit the dispatcher uses). */
+    public int countWaitingOrders(int maxAgeMinutes) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM orders WHERE status = 'READY' AND rider_id IS NULL "
+                + "AND updated_at > now() - (CAST(? AS integer) * interval '1 minute')", Integer.class, maxAgeMinutes);
+        return n == null ? 0 : n;
+    }
+
+    public int countPendingOffers() {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM offers WHERE status = 'PENDING'", Integer.class);
+        return n == null ? 0 : n;
     }
 
     public boolean anyPending() {

@@ -4,11 +4,13 @@ import com.tomato.live.auth.AuthDtos.AuthResponse;
 import com.tomato.live.auth.AuthDtos.LoginRequest;
 import com.tomato.live.auth.AuthDtos.RegisterRequest;
 import com.tomato.live.common.ApiException;
+import com.tomato.live.common.RateLimiters;
 import com.tomato.live.restaurant.RestaurantProfile;
 import com.tomato.live.restaurant.RestaurantProfileRepository;
 import com.tomato.live.rider.RiderProfile;
 import com.tomato.live.rider.RiderProfileRepository;
 import java.util.Locale;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,14 +25,17 @@ public class AuthService {
     private final RestaurantProfileRepository restaurants;
     private final PasswordEncoder encoder;
     private final JwtService jwt;
+    private final RateLimiters limiters;
 
     public AuthService(UserRepository users, RiderProfileRepository riders,
-                       RestaurantProfileRepository restaurants, PasswordEncoder encoder, JwtService jwt) {
+                       RestaurantProfileRepository restaurants, PasswordEncoder encoder, JwtService jwt,
+                       RateLimiters limiters) {
         this.users = users;
         this.riders = riders;
         this.restaurants = restaurants;
         this.encoder = encoder;
         this.jwt = jwt;
+        this.limiters = limiters;
     }
 
     @Transactional
@@ -60,9 +65,18 @@ public class AuthService {
     @Transactional(readOnly = true)
     public AuthResponse login(LoginRequest r) {
         String email = r.email().trim().toLowerCase(Locale.ROOT);
+        if (limiters.loginFailures.isBlocked(email)) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_ATTEMPTS",
+                    "Too many failed logins for this account. Try again in a few minutes.");
+        }
         User user = users.findByEmail(email)
                 .filter(u -> encoder.matches(r.password(), u.getPasswordHash()))
-                .orElseThrow(() -> ApiException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password"));
+                .orElse(null);
+        if (user == null) {
+            limiters.loginFailures.record(email);
+            throw ApiException.unauthorized("INVALID_CREDENTIALS", "Invalid email or password");
+        }
+        limiters.loginFailures.reset(email);
         return toResponse(user);
     }
 

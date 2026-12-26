@@ -1,6 +1,8 @@
 package com.tomato.live.order;
 
 import com.tomato.live.auth.AuthUser;
+import com.tomato.live.common.ApiException;
+import com.tomato.live.common.RateLimiters;
 import com.tomato.live.order.OrderDtos.CreateOrderRequest;
 import com.tomato.live.order.OrderDtos.OrderResponse;
 import com.tomato.live.order.OrderDtos.StatusRequest;
@@ -26,9 +28,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class OrderController {
 
     private final OrderService orderService;
+    private final RateLimiters limiters;
 
-    public OrderController(OrderService orderService) {
+    public OrderController(OrderService orderService, RateLimiters limiters) {
         this.orderService = orderService;
+        this.limiters = limiters;
     }
 
     @PostMapping
@@ -41,6 +45,10 @@ public class OrderController {
             @Parameter(description = "Unique key per order attempt, e.g. a UUID", required = true)
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
             @Valid @RequestBody CreateOrderRequest request) {
+        if (!limiters.orderCreate.tryAcquire(caller.id().toString())) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED",
+                    "Too many orders in a short time. Please wait a minute.");
+        }
         OrderService.CreateResult result = orderService.create(caller, idempotencyKey, request);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .header("Idempotent-Replayed", String.valueOf(result.replayed()))

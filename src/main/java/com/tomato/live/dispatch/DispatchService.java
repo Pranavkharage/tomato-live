@@ -47,13 +47,17 @@ public class DispatchService {
     private final int offerTtlSeconds;
     private final int batchSize;
     private final int maxOrderAgeMinutes;
+    private final int expandEverySeconds;
+    private final int maxRadiusMultiplier;
 
     public DispatchService(OfferStore offers, RiderLocationStore locations, ApplicationEventPublisher events,
                            OfferPollCache pollCache,
                            @Value("${app.dispatch.radius-km:10}") double radiusKm,
                            @Value("${app.dispatch.offer-ttl-seconds:30}") int offerTtlSeconds,
                            @Value("${app.dispatch.batch-size:100}") int batchSize,
-                           @Value("${app.dispatch.max-order-age-minutes:15}") int maxOrderAgeMinutes) {
+                           @Value("${app.dispatch.max-order-age-minutes:15}") int maxOrderAgeMinutes,
+                           @Value("${app.dispatch.expand-every-seconds:20}") int expandEverySeconds,
+                           @Value("${app.dispatch.max-radius-multiplier:3}") int maxRadiusMultiplier) {
         this.offers = offers;
         this.locations = locations;
         this.events = events;
@@ -62,6 +66,8 @@ public class DispatchService {
         this.offerTtlSeconds = offerTtlSeconds;
         this.batchSize = batchSize;
         this.maxOrderAgeMinutes = maxOrderAgeMinutes;
+        this.expandEverySeconds = expandEverySeconds;
+        this.maxRadiusMultiplier = maxRadiusMultiplier;
     }
 
     // ------------------------------------------------------------------ the worker's job
@@ -84,7 +90,8 @@ public class DispatchService {
             for (PendingOrder order : pending) {
                 Set<UUID> tried = alreadyOffered.getOrDefault(order.orderId(), Set.of());
                 boolean offered = false;
-                for (Candidate c : locations.nearest(order.pickupLat(), order.pickupLng(), radiusKm, CANDIDATES_PER_ORDER)) {
+                for (Candidate c : locations.nearest(order.pickupLat(), order.pickupLng(),
+                        radiusFor(radiusKm, order.waitedSeconds(), expandEverySeconds, maxRadiusMultiplier), CANDIDATES_PER_ORDER)) {
                     RiderSlots s = slots.get(c.riderId());
                     if (s == null || !s.hasFreeSlot() || tried.contains(c.riderId())) {
                         continue;
@@ -103,6 +110,35 @@ public class DispatchService {
             }
         }
         return new DispatchResult(created, offers.anyPending(), stuck, offeredRiders);
+    }
+
+    /**
+     * Surge-aware search radius: an order that has waited for a rider grows its search area by one base radius
+     * every `expandEverySeconds` (up to `maxMultiplier` times), so demand beyond the nearby supply pulls in riders
+     * from further away instead of leaving the order stranded. A fresh order always starts with the base radius.
+     */
+    static double radiusFor(double baseKm, long waitedSeconds, int expandEverySeconds, int maxMultiplier) {
+        if (expandEverySeconds <= 0) {
+            return baseKm;
+        }
+        long multiplier = Math.min(maxMultiplier, 1 + waitedSeconds / expandEverySeconds);
+        return baseKm * Math.max(1, multiplier);
+    }
+
+    public record DispatchStats(int waitingOrders, int pendingOffers, int onlineRiders, int ridersWithFreeSlots,
+                                double demandPerFreeRider, String level, double baseRadiusKm, double maxRadiusKm) {
+    }
+
+    /** Ops view of demand against supply: NORMAL, BUSY (more waiting orders than free riders) or SURGE (twice as many). */
+    public DispatchStats stats() {
+        Set<UUID> online = locations.onlineRiderIds();
+        Map<UUID, RiderSlots> slots = offers.loadSlots(online);
+        int free = (int) slots.values().stream().filter(RiderSlots::hasFreeSlot).count();
+        int waiting = offers.countWaitingOrders(maxOrderAgeMinutes);
+        double ratio = (double) waiting / Math.max(1, free);
+        String level = waiting == 0 ? "NORMAL" : ratio >= 2 ? "SURGE" : ratio >= 1 ? "BUSY" : "NORMAL";
+        return new DispatchStats(waiting, offers.countPendingOffers(), online.size(), free,
+                Math.round(ratio * 100.0) / 100.0, level, radiusKm, radiusKm * maxRadiusMultiplier);
     }
 
     // ------------------------------------------------------------------ rider-facing

@@ -1,5 +1,7 @@
 # Tomato Live
 
+![CI](https://github.com/Pranavkharage/tomato-live/actions/workflows/ci.yml/badge.svg)
+
 Order dispatch and live tracking backend (Spring Boot + PostgreSQL). Built solo for Round 2.
 
 > **Status: all mandatory requirements (M1-M7) are built.** Auth/roles, orders (idempotent), the state machine,
@@ -46,6 +48,7 @@ Health check path: `/health`.
 | `GET /api/orders/{id}/track` | customer / its restaurant / its rider / admin | **Live tracking (SSE)**, see below |
 | `POST /api/support/ask` | any logged-in user who may see the order | "Where is my order?" / "Why is it late?" (see below) |
 | `GET /api/support/delays` | ADMIN | Late orders with a delay reason code, and counts per reason |
+| `GET /api/admin/dispatch/stats` | ADMIN | Demand against supply right now: waiting orders, free riders, surge level |
 | `POST /api/payments/webhook` | payment provider | Signed webhook (see below) |
 | `POST /api/riders/{id}/location` | RIDER (self) | Location ping, body `{"lat":..,"lng":..}` (memory only, fast) |
 | `GET /api/riders/{id}/location` | RIDER (self) | My last location and whether I count as online |
@@ -121,6 +124,13 @@ data: {"type":"location","order_id":"...","status":"PICKED_UP","rider_id":"...",
 rider to customer after pickup, 0 when delivered. Distance is straight-line x 1.3 at 20 km/h (`TRACKING_SPEED_KMH`).
 A `: ping` comment is sent every 15 s to keep the connection alive. The stream closes when the order is DELIVERED or CANCELLED.
 
+### Bonus features
+- **Surge-aware assignment.** An order that has waited for a rider searches further: its radius grows by one base radius (10 km) every 20 seconds,
+  up to 3x, so demand beyond the nearby supply pulls in riders from further away instead of stranding the order.
+  `GET /api/admin/dispatch/stats` shows waiting orders, online riders, riders with a free slot and a level (`NORMAL`, `BUSY`, `SURGE`).
+- **Rate limiting.** Order creation: 120 per customer per minute. Failed logins: 10 per email per 10 minutes (then `429 TOO_MANY_ATTEMPTS`).
+  AI questions: 10 per user per minute. Every refusal is `429` with a `Retry-After` header. High-frequency rider endpoints are deliberately not limited.
+
 ### Dispatch rules
 - When an order becomes READY, a background worker offers it to the **nearest online rider** within 10 km who has a free slot
   (riders silent for 60 s are offline). The rider has **30 seconds** to accept; otherwise the offer expires and the next rider is tried.
@@ -132,6 +142,7 @@ A `: ping` comment is sent every 15 s to keep the connection alive. The stream c
 - `python scripts/smoke-test.py <base_url>`: checks the whole flow, prints PASS/FAIL per check (about 1.5 minutes).
 - `python scripts/simulator.py <base_url> 100 300 120`: 100 riders, 300 orders in 2 minutes; verifies zero double assignment and capacity.
 - `python scripts/smoke-test.py <base_url> --ai`: same plus the AI support checks (uses a few AI requests, run sparingly).
+- `python scripts/seed-demo.py <base_url>`: creates demo customer / restaurant / rider accounts and prints the Test logins table.
 - `python scripts/sign-webhook.py <order_id> <amount> <base_url>`: prints a correctly signed webhook.
 
 ## Feature status
@@ -159,3 +170,4 @@ A `: ping` comment is sent every 15 s to keep the connection alive. The stream c
 - Day 3: used Claude to design and draft rider locations, the dispatch worker and the offer/accept flow, and the test scripts. I reviewed and tested them.
 - Day 4: used Claude to design and draft live tracking (SSE), the ETA calculation and the smoke-test additions. I reviewed and tested them.
 - Day 5: used Claude to design and draft the AI support endpoint (tool calls, delay classification, fallback). The assistant inside the product is Google Gemini. I reviewed and tested it.
+- Day 6: used Claude to design and draft surge-aware radius expansion, rate limiting, CI and the demo-account script, and to prepare for questions about the code. I reviewed and tested them.

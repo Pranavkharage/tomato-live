@@ -43,6 +43,10 @@ app:
     ttl-minutes: ${JWT_TTL_MINUTES:720}
   eval:
     enabled: ${EVAL_ENABLED:false}
+  ratelimit:
+    orders-per-minute: ${RATE_LIMIT_ORDERS_PER_MINUTE:120}   # per customer
+    login-failures: 10                                        # failed logins per email ...
+    login-window-minutes: 10                                  # ... within this window
   support:
     rate-limit-per-minute: 10
     max-concurrent-llm: 3
@@ -56,6 +60,8 @@ app:
     radius-km: ${DISPATCH_RADIUS_KM:10}                      # how far from the restaurant a rider may be
     offer-ttl-seconds: ${DISPATCH_OFFER_TTL_SECONDS:30}      # time a rider has to accept
     batch-size: 100
+    expand-every-seconds: 20                                  # surge: a waiting order searches one more radius every 20 s
+    max-radius-multiplier: 3                                  # ... up to 3x the base radius
     stuck-retry-ms: 5000                                      # re-check interval when no rider is free
     max-order-age-minutes: 15                                 # stop chasing a READY order after this long
   rider:
