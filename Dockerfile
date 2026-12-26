@@ -1,18 +1,14 @@
 # ---- build stage ----
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /build
+# Maven Central sometimes answers "429 Too Many Requests" to shared build machines: this helper switches mirrors.
+COPY docker/mvn-retry.sh /usr/local/bin/mvn-retry
+RUN sed -i 's/\r$//' /usr/local/bin/mvn-retry && chmod +x /usr/local/bin/mvn-retry
 COPY pom.xml .
-# Maven Central sometimes answers "429 Too Many Requests" to shared build machines, so retry with a pause.
-RUN for i in 1 2 3 4 5 6; do \
-      mvn -B -q -Dmaven.wagon.http.retryHandler.count=5 dependency:go-offline && exit 0; \
-      echo "Maven download failed (attempt $i), retrying in 30s"; sleep 30; \
-    done; exit 1
+RUN mvn-retry dependency:go-offline
 COPY src ./src
 # tests run in CI, not in the image build: skipping them also avoids downloading the test libraries
-RUN for i in 1 2 3 4 5 6; do \
-      mvn -B -q -Dmaven.test.skip=true -Dmaven.wagon.http.retryHandler.count=5 package && exit 0; \
-      echo "Maven build failed (attempt $i), retrying in 30s"; sleep 30; \
-    done; exit 1
+RUN mvn-retry -Dmaven.test.skip=true package
 
 # ---- run stage ----
 FROM eclipse-temurin:17-jre
